@@ -170,6 +170,7 @@ async def show_profile(message: Message, target_user) -> None:
     except Exception:
         chat_status = "👤 Участник"
 
+    warns = await repo.count_warnings(user_id, chat_id)
     rank = get_rank(db_user.messages_count)
     joined = db_user.created_at.strftime("%d.%m.%Y")
     days_in = (now - db_user.created_at).days
@@ -182,7 +183,7 @@ async def show_profile(message: Message, target_user) -> None:
         f"{rank}\n"
         f"💰 Баланс: {format_balance(db_user.balance)}\n"
         f"⭐ Репутация: ✨ {max(0,db_user.reputation)} | 💀 {abs(min(0,db_user.reputation))}\n"
-        f"⚠️ Варны: {db_user.warnings}\n"
+        f"⚠️ Варны: {warns}\n"
         f"📅 Первое появление: {joined} ({days_in} дн. {hours_in} ч)\n"
         f"🕐 Последний актив: {format_last_active(last_active)}\n"
         f"📊 Актив (д|н|всего): {format_count(act_day)} | {format_count(act_week)} | {format_count(act_month)}"

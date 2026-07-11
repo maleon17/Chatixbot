@@ -92,14 +92,50 @@ async def transfer_balance(sender_id: int, receiver_id: int, amount: int) -> boo
         await s.commit()
         return True
 
+async def place_bet(user_id: int, amount: int) -> bool:
+    """Атомарно списывает ставку: проверка и списание одним UPDATE, гонки исключены."""
+    if amount <= 0:
+        return False
+    async with session_scope() as s:
+        result = await s.execute(
+            update(User)
+            .where(and_(User.id == user_id, User.balance >= amount))
+            .values(balance=User.balance - amount)
+        )
+        await s.commit()
+        return result.rowcount == 1
+
+async def log_game(user_id: int, chat_id: int, game: str, bet: int, delta: int) -> None:
+    async with session_scope() as s:
+        s.add(GameLog(user_id=user_id, chat_id=chat_id, game=game, bet=bet, delta=delta))
+        await s.commit()
+
+async def get_game_stats(user_id: int) -> tuple[int, int, int, int]:
+    """Возвращает (игр всего, побед, поставлено всего, итог +/-)."""
+    async with session_scope() as s:
+        result = await s.execute(select(
+            func.count(),
+            func.coalesce(func.sum(GameLog.bet), 0),
+            func.coalesce(func.sum(GameLog.delta), 0),
+        ).where(GameLog.user_id == user_id))
+        games, wagered, net = result.one()
+        wins = (await s.execute(select(func.count()).select_from(GameLog).where(
+            and_(GameLog.user_id == user_id, GameLog.delta > 0)))).scalar() or 0
+        return games, wins, wagered, net
+
 async def add_warning(user_id: int, chat_id: int, reason: str, issued_by: int) -> int:
     async with session_scope() as s:
         s.add(Warning(user_id=user_id, chat_id=chat_id, reason=reason, issued_by=issued_by))
-        user = await s.get(User, user_id)
-        if user:
-            user.warnings += 1
         await s.commit()
-        return user.warnings if user else 1
+        result = await s.execute(select(func.count()).select_from(Warning).where(
+            and_(Warning.user_id == user_id, Warning.chat_id == chat_id)))
+        return result.scalar() or 1
+
+async def count_warnings(user_id: int, chat_id: int) -> int:
+    async with session_scope() as s:
+        result = await s.execute(select(func.count()).select_from(Warning).where(
+            and_(Warning.user_id == user_id, Warning.chat_id == chat_id)))
+        return result.scalar() or 0
 
 async def get_warnings(user_id: int, chat_id: int):
     async with session_scope() as s:
@@ -109,9 +145,6 @@ async def get_warnings(user_id: int, chat_id: int):
 async def clear_warnings(user_id: int, chat_id: int) -> None:
     async with session_scope() as s:
         await s.execute(delete(Warning).where(and_(Warning.user_id == user_id, Warning.chat_id == chat_id)))
-        user = await s.get(User, user_id)
-        if user:
-            user.warnings = 0
         await s.commit()
 
 async def vote_reputation(voter_id: int, target_id: int, chat_id: int, value: int):

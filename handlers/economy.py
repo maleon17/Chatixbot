@@ -176,12 +176,17 @@ async def cmd_casino(message: Message) -> None:
         await message.reply("❌ Ставка должна быть > 0.")
         return
 
-    db_user = await repo.get_user(user.id)
-    if not db_user or db_user.balance < bet:
+    choice = parts[2].lower()
+    if choice not in ("red", "black", "green", "even", "odd") and not (choice.isdigit() and 0 <= int(choice) <= 36):
+        await message.reply("❌ Неверный вариант ставки. Используй: red, black, green, even, odd или число 0-36")
+        return
+
+    # Ставка списывается сразу, атомарно — при выигрыше начисляется весь payout
+    if not await repo.place_bet(user.id, bet):
+        db_user = await repo.get_user(user.id)
         await message.reply(f"❌ Недостаточно ирисок! Твой баланс: {format_balance(db_user.balance if db_user else 0)}")
         return
 
-    choice = parts[2].lower()
     result = _spin_roulette()
 
     # Определяем победу
@@ -200,29 +205,24 @@ async def cmd_casino(message: Message) -> None:
         if result.number % 2 == 1:
             win = True
             multiplier = 2
-    elif choice.isdigit() and 0 <= int(choice) <= 36:
+    elif choice.isdigit():
         if int(choice) == result.number:
             win = True
             multiplier = 35
-    else:
-        await message.reply("❌ Неверный вариант ставки. Используй: red, black, green, even, odd или число 0-36")
-        return
 
     color_e = COLOR_EMOJI.get(result.color, "⚪")
 
     if win:
-        profit = bet * multiplier
-        await repo.update_balance(user.id, profit - bet)  # выигрыш минус ставка уже снята
-        # Точнее: сначала снимаем ставку, потом начисляем выигрыш
-        await repo.update_balance(user.id, -bet)
-        await repo.update_balance(user.id, profit)
-        logger.info(f"[CASINO WIN] {user.id} поставил {bet}, выиграл {profit}")
+        payout = bet * multiplier
+        await repo.update_balance(user.id, payout)
+        await repo.log_game(user.id, message.chat.id, "казино", bet, payout - bet)
+        logger.info(f"[CASINO WIN] {user.id} поставил {bet}, выиграл {payout}")
         await message.reply(
             f"🎰 Шарик остановился на {color_e} <b>{result.number}</b>!\n\n"
-            f"🎉 {mention_user(user)}, ты <b>выиграл</b> {format_balance(profit)}! (×{multiplier})"
+            f"🎉 {mention_user(user)}, ты <b>выиграл</b> {format_balance(payout)}! (×{multiplier})"
         )
     else:
-        await repo.update_balance(user.id, -bet)
+        await repo.log_game(user.id, message.chat.id, "казино", bet, -bet)
         logger.info(f"[CASINO LOSE] {user.id} поставил {bet}")
         await message.reply(
             f"🎰 Шарик остановился на {color_e} <b>{result.number}</b>!\n\n"
@@ -257,8 +257,7 @@ async def cmd_dice(message: Message) -> None:
         await message.reply("❌ Ставка > 0.")
         return
 
-    db_user = await repo.get_user(user.id)
-    if not db_user or db_user.balance < bet:
+    if not await repo.place_bet(user.id, bet):
         await message.reply("❌ Недостаточно ирисок!")
         return
 
@@ -278,12 +277,15 @@ async def cmd_dice(message: Message) -> None:
     ]
 
     if player_sum > bot_sum:
-        await repo.update_balance(user.id, bet)
+        await repo.update_balance(user.id, bet * 2)
+        await repo.log_game(user.id, message.chat.id, "кости", bet, bet)
         lines.append(f"🎉 {mention_user(user)} победил! +{format_balance(bet)}")
     elif player_sum < bot_sum:
-        await repo.update_balance(user.id, -bet)
+        await repo.log_game(user.id, message.chat.id, "кости", bet, -bet)
         lines.append(f"😔 Бот победил! -{format_balance(bet)}")
     else:
+        await repo.update_balance(user.id, bet)
+        await repo.log_game(user.id, message.chat.id, "кости", bet, 0)
         lines.append("🤝 Ничья! Ставка возвращена.")
 
     await message.reply("\n".join(lines))
@@ -312,13 +314,16 @@ async def cmd_coinflip(message: Message) -> None:
         await message.reply("❌ Ставка — число.")
         return
 
+    if bet <= 0:
+        await message.reply("❌ Ставка должна быть > 0.")
+        return
+
     choice = parts[2].lower()
     if choice not in ("орёл", "решка"):
         await message.reply("❌ Только <code>орёл</code> или <code>решка</code>!")
         return
 
-    db_user = await repo.get_user(user.id)
-    if not db_user or db_user.balance < bet:
+    if not await repo.place_bet(user.id, bet):
         await message.reply("❌ Недостаточно ирисок!")
         return
 
@@ -326,17 +331,48 @@ async def cmd_coinflip(message: Message) -> None:
     coin_emoji = "🦅" if result == "орёл" else "🌿"
 
     if choice == result:
-        await repo.update_balance(user.id, bet)
+        await repo.update_balance(user.id, bet * 2)
+        await repo.log_game(user.id, message.chat.id, "ставка", bet, bet)
         await message.reply(
             f"🪙 Монета: <b>{coin_emoji} {result}</b>!\n\n"
             f"🎉 {mention_user(user)}, ты угадал! +{format_balance(bet)}"
         )
     else:
-        await repo.update_balance(user.id, -bet)
+        await repo.log_game(user.id, message.chat.id, "ставка", bet, -bet)
         await message.reply(
             f"🪙 Монета: <b>{coin_emoji} {result}</b>!\n\n"
             f"😔 {mention_user(user)}, не угадал. -{format_balance(bet)}"
         )
+
+
+# ─── Статистика игр ───────────────────────────────────────────────────────────
+
+@router.message(Command("игры"))
+@router.message(F.text.lower().in_({"игры", "!игры", ".игры"}))
+async def cmd_game_stats(message: Message) -> None:
+    """Статистика игр: своя или того, на чьё сообщение ответили."""
+    if message.reply_to_message and message.reply_to_message.from_user:
+        target = message.reply_to_message.from_user
+    else:
+        target = message.from_user
+
+    games, wins, wagered, net = await repo.get_game_stats(target.id)
+
+    if not games:
+        await message.reply(f"🎰 {mention_user(target)} ещё не играл в игры.")
+        return
+
+    winrate = wins * 100 // games
+    net_str = f"+{format_balance(net)}" if net >= 0 else f"-{format_balance(-net)}"
+    result_emoji = "📈" if net >= 0 else "📉"
+
+    await message.reply(
+        f"🎰 <b>Статистика игр {mention_user(target)}</b>\n\n"
+        f"🎮 Сыграно: <b>{games}</b>\n"
+        f"🏆 Побед: <b>{wins}</b> ({winrate}%)\n"
+        f"💸 Поставлено всего: {format_balance(wagered)}\n"
+        f"{result_emoji} Итог: <b>{net_str}</b>"
+    )
 
 
 # ─── РП-команды ───────────────────────────────────────────────────────────────

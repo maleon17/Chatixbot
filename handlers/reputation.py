@@ -91,13 +91,14 @@ async def cmd_profile(message: Message) -> None:
             partner_name = partner.full_name or partner.username or str(partner_id)
             marriage_info = f"💍 {partner_name}"
 
+    warns = await repo.count_warnings(target.id, message.chat.id)
     lines = [
         f"👤 <b>Профиль {mention_user(target)}</b>",
         f"",
         f"💰 Баланс: {format_balance(db_user.balance)}",
         f"⭐ Репутация: <b>{db_user.reputation:+d}</b>",
         f"💬 Сообщений: <b>{db_user.messages_count:,}</b>",
-        f"⚠️ Предупреждений: <b>{db_user.warnings}</b>",
+        f"⚠️ Предупреждений: <b>{warns}</b>",
         f"💑 Брак: {marriage_info}",
         f"📅 В боте с: <b>{db_user.created_at.strftime('%d.%m.%Y')}</b>",
     ]
